@@ -379,7 +379,8 @@ app.post('/messenger-webhook', async (req, res) => {
                 `Choose an action:\n` +
                 `• Reply **KEEP** to keep existing & cancel\n` +
                 `• Reply **ADD** to save as a new record\n` +
-                `• Reply **REPLACE** to overwrite this existing record`;
+                `• Reply **REPLACE** to overwrite this existing record\n` +
+                `• Reply **DELETE** to delete ONLY this existing record`;
         } else {
             summaryMsg =
                 `ℹ️ KB IS EMPTY (Confidence: 0.0% vs Threshold: ${thresholdPct}%)\n\n` +
@@ -390,7 +391,7 @@ app.post('/messenger-webhook', async (req, res) => {
         continue;
     }
 
-    // STAGE 1: Awaiting Decision (KEEP / ADD / REPLACE)
+    // STAGE 1: Awaiting Decision (KEEP / ADD / REPLACE / DELETE)
     if (pendingData && pendingData.stage === 'awaiting_decision' && messageText) {
         const choice = messageText.trim().toUpperCase();
 
@@ -398,6 +399,37 @@ app.post('/messenger-webhook', async (req, res) => {
             logger.info("Admin chose KEEP. Aborting new entry.");
             await adminPendingRef.delete();
             await replyToAdmin("✅ Kept existing record. Recording cancelled.");
+            continue;
+        }
+
+        if (choice === 'DELETE') {
+            const targetId = typeof pendingData.matchedDocId === 'string'
+                ? pendingData.matchedDocId.trim()
+                : '';
+
+            if (!targetId) {
+                await replyToAdmin("❓ No existing record ID selected to delete. Reply **ADD** or **KEEP**.");
+                continue;
+            }
+
+            const targetDocRef = db.collection("faq_knowledge_base").doc(targetId);
+            const targetSnap = await targetDocRef.get();
+
+            if (!targetSnap.exists) {
+                await adminPendingRef.delete();
+                await replyToAdmin(`⚠️ Record [${targetId}] was already missing. Pending state cleared.`);
+                continue;
+            }
+
+            await targetDocRef.delete();
+            await adminPendingRef.delete();
+            logger.info(`Admin deleted single FAQ document: ${targetId}`);
+
+            await replyToAdmin(
+                `🗑️ Deleted single record [${targetId}].\n` +
+                `📌 Deleted Q: "${targetSnap.data().question || ''}"\n` +
+                `(Your new proposed text was not saved.)`
+            );
             continue;
         }
 
@@ -421,11 +453,11 @@ app.post('/messenger-webhook', async (req, res) => {
             continue;
         }
 
-        // Invalid command or REPLACE when KB was empty
+        // Invalid command or REPLACE/DELETE when KB was empty
         await replyToAdmin(
             pendingData.matchedDocId
-                ? "❓ Please reply with **KEEP**, **ADD**, or **REPLACE**."
-                : "❓ No existing record to replace. Please reply with **ADD** or **KEEP**."
+                ? "❓ Please reply with **KEEP**, **ADD**, **REPLACE**, or **DELETE**."
+                : "❓ No existing record to replace or delete. Please reply with **ADD** or **KEEP**."
         );
         continue;
     }
